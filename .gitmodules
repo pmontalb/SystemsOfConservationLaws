@@ -1,0 +1,12 @@
+[submodule "cmake"]
+	path = cmake
+	url = git@github.com:pmontalb/CmakeUtilities.git
+[submodule "submodules/LinearAlgebra"]
+	path = submodules/LinearAlgebra
+	url = git@github.com:pmontalb/LinearAlgebra.git
+[submodule "submodules/PdeFiniteDifferenceSolver"]
+	path = submodules/PdeFiniteDifferenceSolver
+	url = git@github.com:pmontalb/PdeFiniteDifferenceSolver.git
+[submodule "submodules/imvis"]
+	path = submodules/imvis
+	url = git@github.com:pmontalb/imvis.git
