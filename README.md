@@ -26,13 +26,20 @@ A GPU-accelerated C++20 solver suite and interactive [`ImVis`](submodules/imvis)
 *Arbitrary Lagrangian-Eulerian (`ALE Rusanov`, `ALE HLL`, `ALE HLLC`, `ALE MUSCL-HLLC`) on a moving domain $[x_p(t), L]$ with moving piston wall $x_p(t) = u_p t$ and exact moving-wall Riemann pressure flux against the exact Rankine-Hugoniot piston shock.*
 
 ### 4. 2D Euler Riemann Problem (Lax–Liu Configuration 3, `WENO5-Z`, $1024 \times 1024$ FP32)
-| 2D + 3D Surface Evolution (`riemann_2d.gif`) | 2D Density + Velocity Field (`riemann_2d.png`) |
+| 2D Density Evolution (`riemann_2d.gif`) | 2D Density + Velocity Field (`riemann_2d.png`) |
 | :---: | :---: |
 | ![2D Euler Riemann Evolution](docs/media/riemann_2d.gif) | ![2D Euler Riemann Velocity Field](docs/media/riemann_2d.png) |
 
-*Runs on CUDA (`1024 × 1024` FP32 `WENO5-Z` + Roe characteristic projection + SSP-RK3) with side-by-side 2D `Imagesc` and 3D `Plot3D` surface rendering, GPU `Quiver` velocity field overlay, contour lines, and per-scheme timestep caching for instant artefact comparison.*
+*Runs on CUDA (`1024 × 1024` FP32 `WENO5-Z` + Roe characteristic projection + SSP-RK3) with 2D `Imagesc` and optional 3D `Plot3D` surface rendering, GPU `Quiver` velocity field overlay, contour lines, and per-scheme timestep caching for instant artefact comparison.*
 
-### 5. Empirical Convergence Orders (`ConvergenceTests`)
+### 5. 2D Euler Holed Domain & Moving Cavities (`WENO5-Z`, $1024 \times 1024$ FP32, `Turbo`)
+| Holed Domain: Mach 2.0 Shock Diffraction | Moving Cavity: Subsonic ($M = 0.65$) | High-Speed Moving Cavity: Supersonic ($M = 2.5$) |
+| :---: | :---: | :---: |
+| ![Holed Domain Mach 2.0 Shock](docs/media/riemann_holed_shock.gif) | ![Subsonic Moving Cavity](docs/media/riemann_moving_cavity_subsonic.gif) | ![Supersonic Moving Cavity](docs/media/riemann_moving_cavity_supersonic.gif) |
+
+*2nd-order immersed-boundary moving slip wall (`Circle` and `Square` cavities) with bilinear fluid-only mirror interpolation, moving-wall normal reflection, and SSP-RK3 stage-accurate cavity tracking on CUDA.*
+
+### 6. Empirical Convergence Orders (`ConvergenceTests`)
 ![Convergence Orders Log2-Log2](docs/media/convergence_orders.png)
 
 | Problem | Scheme | Theoretical Order | Verified in `ConservationLawsTests` |
@@ -78,8 +85,8 @@ ctest --preset=clang-release --output-on-failure
 
 - [`ConservationLaws/Burgers1D.h`](ConservationLaws/Burgers1D.h) — 1D Burgers jump & smooth solvers via `PdeFiniteDifferenceSolver` (all 16 schemes on host & CUDA) + exact Riemann & characteristic solutions.
 - [`ConservationLaws/Euler1D.h`](ConservationLaws/Euler1D.h) — 1D Euler system (`LaxFriedrichs`, `LaxWendroff`, `Rusanov`, `Hll`, `Hllc`, `MusclHllc`, characteristic-wise `Eno3Hllc`, `Eno5Hllc`, `Weno3Hllc`, `Weno5Hllc`, `Weno9Hllc`), exact Riemann solver (Sod & Lax), and multi-scheme ALE moving piston.
-- [`ConservationLaws/Euler2D.h`](ConservationLaws/Euler2D.h) — 2D Euler host & device (`Euler2DSimulationDevice`) solvers (`Rusanov`, `Hll`, `Hllc`, `MusclHllc`, Roe characteristic-wise `Eno3Hllc`, `Eno5Hllc`, `Weno3Hllc`, `Weno5Hllc`, `Weno9Hllc` + SSP-RK3), Lax–Liu 2D Riemann problems, and Shu's isentropic vortex.
+- [`ConservationLaws/Euler2D.h`](ConservationLaws/Euler2D.h) — 2D Euler host & device (`Euler2DSimulationDevice`) solvers (`Rusanov`, `Hll`, `Hllc`, `MusclHllc`, Roe characteristic-wise `Eno3Hllc`, `Eno5Hllc`, `Weno3Hllc`, `Weno5Hllc`, `Weno9Hllc` + SSP-RK3), Lax–Liu 2D Riemann problems, holed/moving-cavity immersed boundaries (`Circle`/`Square`), and Shu's isentropic vortex.
 - [`ConservationLaws/Kernels/Device/EulerKernels.cu`](ConservationLaws/Kernels/Device/EulerKernels.cu) — Coalesced 1D/2D CUDA kernels reusing `PdeSolver/Kernels/Device/Weno.cuh` & `Eno.cuh` in FP32 and FP64.
 - [`ConservationLaws/Convergence.h`](ConservationLaws/Convergence.h) — $L_1/L_2/L_\infty$ norms, refinement tables, and $\log_2$–$\log_2$ OLS slope fitting.
 - [`apps/ConservationViewer/Main.cpp`](apps/ConservationViewer/Main.cpp) — Interactive `ImVis` viewer (live playback, FP32/FP64 toggle, 2D + 3D surface view, GPU velocity quiver overlay, per-scheme timestep cache, frame timing) and `--capture-media` generator.
-- [`test/unit/`](test/unit/) — GoogleTest suite (`ConservationLawsTests`, 11 tests).
+- [`test/unit/`](test/unit/) — GoogleTest suite (`ConservationLawsTests`, 14 tests).

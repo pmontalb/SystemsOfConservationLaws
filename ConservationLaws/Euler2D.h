@@ -32,8 +32,44 @@ namespace socl
 	enum class Riemann2DConfig : std::uint8_t
 	{
 		Config3FourShocks,
-		Config12ShocksAndContacts
+		Config12ShocksAndContacts,
+		HoledDomainShock,
+		MovingCavitySubsonic,
+		MovingCavitySupersonic
 	};
+
+	enum class ObstacleShape2D : std::uint8_t
+	{
+		None = 0,
+		Circle = 1,
+		Square = 2
+	};
+
+	template<std::floating_point RealT = double>
+	struct Obstacle2D
+	{
+		ObstacleShape2D shape = ObstacleShape2D::None;
+		RealT cx0 {};
+		RealT cy0 {};
+		RealT radius {};
+		RealT vx {};
+		RealT vy {};
+
+		[[nodiscard]] constexpr RealT CenterX(const RealT t) const noexcept { return cx0 + vx * t; }
+		[[nodiscard]] constexpr RealT CenterY(const RealT t) const noexcept { return cy0 + vy * t; }
+	};
+
+	template<std::floating_point RealT = double>
+	[[nodiscard]] constexpr Obstacle2D<RealT> MakeObstacle2D(const Riemann2DConfig cfg, const ObstacleShape2D shape) noexcept
+	{
+		if (cfg == Riemann2DConfig::HoledDomainShock)
+			return { shape, static_cast<RealT>(0.45), static_cast<RealT>(0.50), static_cast<RealT>(0.12), static_cast<RealT>(0.0), static_cast<RealT>(0.0) };
+		if (cfg == Riemann2DConfig::MovingCavitySubsonic)
+			return { shape, static_cast<RealT>(0.22), static_cast<RealT>(0.50), static_cast<RealT>(0.08), static_cast<RealT>(0.65), static_cast<RealT>(0.0) };
+		if (cfg == Riemann2DConfig::MovingCavitySupersonic)
+			return { shape, static_cast<RealT>(0.18), static_cast<RealT>(0.50), static_cast<RealT>(0.08), static_cast<RealT>(2.50), static_cast<RealT>(0.0) };
+		return {};
+	}
 
 	template<std::floating_point RealT = double>
 	struct EulerState2D
@@ -266,6 +302,11 @@ namespace socl
 		{
 		}
 
+		void SetObstacle(const Obstacle2D<RealT>& obstacle) noexcept
+		{
+			_obstacle = obstacle;
+		}
+
 		template<typename InitFn>
 		void Initialize(InitFn&& initPrim)
 		{
@@ -280,6 +321,7 @@ namespace socl
 			}
 			_t = 0;
 			_steps = 0;
+			ApplyObstacle(_u, RealT { 0 });
 		}
 
 		RealT AdvanceUntil(const RealT tEnd, const RealT cfl, const Euler2DScheme scheme)
@@ -299,6 +341,7 @@ namespace socl
 		{
 			if (scheme == Euler2DScheme::Rusanov || scheme == Euler2DScheme::Hll || scheme == Euler2DScheme::Hllc)
 			{
+				ApplyObstacle(_u, _t);
 				FillGhosts(_u);
 				ComputeRhs(_u, _rhs, scheme);
 				for (std::size_t i = 0; i < _nx; ++i)
@@ -307,12 +350,14 @@ namespace socl
 			}
 			else if (scheme == Euler2DScheme::MusclHllc)
 			{
+				ApplyObstacle(_u, _t);
 				FillGhosts(_u);
 				ComputeRhs(_u, _rhs, scheme);
 				for (std::size_t i = 0; i < _nx; ++i)
 					for (std::size_t j = 0; j < _ny; ++j)
 						At(_u1, i + _ng, j + _ng) = At(_u, i + _ng, j + _ng) + At(_rhs, i + _ng, j + _ng) * dt;
 
+				ApplyObstacle(_u1, _t + dt);
 				FillGhosts(_u1);
 				ComputeRhs(_u1, _rhs, scheme);
 				for (std::size_t i = 0; i < _nx; ++i)
@@ -322,18 +367,21 @@ namespace socl
 			else
 			{
 				// SSP-RK3
+				ApplyObstacle(_u, _t);
 				FillGhosts(_u);
 				ComputeRhs(_u, _rhs, scheme);
 				for (std::size_t i = 0; i < _nx; ++i)
 					for (std::size_t j = 0; j < _ny; ++j)
 						At(_u1, i + _ng, j + _ng) = At(_u, i + _ng, j + _ng) + At(_rhs, i + _ng, j + _ng) * dt;
 
+				ApplyObstacle(_u1, _t + dt);
 				FillGhosts(_u1);
 				ComputeRhs(_u1, _rhs, scheme);
 				for (std::size_t i = 0; i < _nx; ++i)
 					for (std::size_t j = 0; j < _ny; ++j)
 						At(_u2, i + _ng, j + _ng) = At(_u, i + _ng, j + _ng) * RealT { 0.75 } + (At(_u1, i + _ng, j + _ng) + At(_rhs, i + _ng, j + _ng) * dt) * RealT { 0.25 };
 
+				ApplyObstacle(_u2, _t + RealT { 0.5 } * dt);
 				FillGhosts(_u2);
 				ComputeRhs(_u2, _rhs, scheme);
 				for (std::size_t i = 0; i < _nx; ++i)
@@ -342,6 +390,7 @@ namespace socl
 			}
 			_t += dt;
 			++_steps;
+			ApplyObstacle(_u, _t);
 		}
 
 		[[nodiscard]] RealT ComputeDt(const RealT tEnd, const RealT cfl, const Euler2DScheme scheme) const noexcept
@@ -358,7 +407,12 @@ namespace socl
 					maxWaveY = std::max(maxWaveY, std::abs(w.v) + c);
 				}
 			}
-			RealT dt = cfl / (maxWaveX / _dx + maxWaveY / _dy);
+			RealT effCfl = cfl;
+			if (scheme == Euler2DScheme::Weno9Hllc)
+				effCfl = std::min(effCfl, RealT { 0.25 });
+			else if (_obstacle.shape != ObstacleShape2D::None && (scheme == Euler2DScheme::Weno5Hllc || scheme == Euler2DScheme::Eno5Hllc))
+				effCfl = std::min(effCfl, RealT { 0.30 });
+			RealT dt = effCfl / (maxWaveX / _dx + maxWaveY / _dy);
 			if (_periodic && scheme == Euler2DScheme::Weno5Hllc)
 				dt = std::min(dt, RealT { 0.35 } * std::pow(std::min(_dx, _dy), RealT { 5.0 / 3.0 }));
 			if (_t + dt > tEnd)
@@ -373,15 +427,32 @@ namespace socl
 			sol.u = la::host::Matrix<RealT>(_ny, _nx);
 			sol.v = la::host::Matrix<RealT>(_ny, _nx);
 			sol.p = la::host::Matrix<RealT>(_ny, _nx);
+			const RealT cx = _obstacle.CenterX(_t);
+			const RealT cy = _obstacle.CenterY(_t);
 			for (std::size_t i = 0; i < _nx; ++i)
 			{
+				const RealT x = _xMin + (static_cast<RealT>(i) + RealT { 0.5 }) * _dx;
 				for (std::size_t j = 0; j < _ny; ++j)
 				{
-					const auto w = detail::euler2d::ToPrimitive(At(_u, i + _ng, j + _ng), _gamma);
-					sol.rho(j, i) = w.rho;
-					sol.u(j, i) = w.u;
-					sol.v(j, i) = w.v;
-					sol.p(j, i) = w.p;
+					const RealT y = _yMin + (static_cast<RealT>(j) + RealT { 0.5 }) * _dy;
+					RealT phi = RealT { 1 }, onx = 0, ony = 0;
+					if (_obstacle.shape != ObstacleShape2D::None)
+						ObstacleDistanceAndNormal(x, y, cx, cy, phi, onx, ony);
+					if (phi <= RealT { 0 })
+					{
+						sol.rho(j, i) = RealT { 0 };
+						sol.u(j, i) = RealT { 0 };
+						sol.v(j, i) = RealT { 0 };
+						sol.p(j, i) = RealT { 0 };
+					}
+					else
+					{
+						const auto w = detail::euler2d::ToPrimitive(At(_u, i + _ng, j + _ng), _gamma);
+						sol.rho(j, i) = w.rho;
+						sol.u(j, i) = w.u;
+						sol.v(j, i) = w.v;
+						sol.p(j, i) = w.p;
+					}
 				}
 			}
 			sol.dx = _dx;
@@ -413,9 +484,147 @@ namespace socl
 		std::vector<EulerState2D<RealT>> _rhs;
 		std::vector<EulerState2D<RealT>> _fx;
 		std::vector<EulerState2D<RealT>> _fy;
+		Obstacle2D<RealT> _obstacle {};
 		RealT _t = 0;
 		RealT _cachedDt = 0;
 		std::size_t _steps = 0;
+
+		void ObstacleDistanceAndNormal(const RealT x, const RealT y, const RealT cx, const RealT cy,
+									   RealT& phi, RealT& onx, RealT& ony) const noexcept
+		{
+			const RealT dxC = x - cx;
+			const RealT dyC = y - cy;
+			if (_obstacle.shape == ObstacleShape2D::Circle)
+			{
+				const RealT dist = std::hypot(dxC, dyC);
+				phi = dist - _obstacle.radius;
+				if (dist > RealT { 1e-12 })
+				{
+					onx = dxC / dist;
+					ony = dyC / dist;
+				}
+				else
+				{
+					onx = RealT { 1 };
+					ony = RealT { 0 };
+				}
+				return;
+			}
+			const RealT ax = std::abs(dxC) - _obstacle.radius;
+			const RealT ay = std::abs(dyC) - _obstacle.radius;
+			if (ax <= RealT { 0 } && ay <= RealT { 0 })
+			{
+				if (ax > ay)
+				{
+					phi = ax;
+					onx = (dxC >= RealT { 0 }) ? RealT { 1 } : RealT { -1 };
+					ony = RealT { 0 };
+				}
+				else
+				{
+					phi = ay;
+					onx = RealT { 0 };
+					ony = (dyC >= RealT { 0 }) ? RealT { 1 } : RealT { -1 };
+				}
+				return;
+			}
+			const RealT px = std::max(ax, RealT { 0 });
+			const RealT py = std::max(ay, RealT { 0 });
+			phi = std::hypot(px, py);
+			if (phi > RealT { 1e-12 })
+			{
+				onx = (px > RealT { 0 }) ? ((dxC >= RealT { 0 }) ? (px / phi) : (-px / phi)) : RealT { 0 };
+				ony = (py > RealT { 0 }) ? ((dyC >= RealT { 0 }) ? (py / phi) : (-py / phi)) : RealT { 0 };
+			}
+			else
+			{
+				onx = RealT { 1 };
+				ony = RealT { 0 };
+			}
+		}
+
+		[[nodiscard]] bool SampleFluidBilinear(const std::vector<EulerState2D<RealT>>& u, const RealT cx, const RealT cy,
+												const RealT xm, const RealT ym, Primitive2D<RealT>& out) const noexcept
+		{
+			const RealT fi = std::clamp((xm - _xMin) / _dx - RealT { 0.5 }, RealT { 0 }, static_cast<RealT>(_nx - 1));
+			const RealT fj = std::clamp((ym - _yMin) / _dy - RealT { 0.5 }, RealT { 0 }, static_cast<RealT>(_ny - 1));
+			const std::size_t i0 = static_cast<std::size_t>(std::floor(fi));
+			const std::size_t j0 = static_cast<std::size_t>(std::floor(fj));
+			const std::size_t i1 = std::min(i0 + 1, _nx - 1);
+			const std::size_t j1 = std::min(j0 + 1, _ny - 1);
+			const RealT tx = fi - static_cast<RealT>(i0);
+			const RealT ty = fj - static_cast<RealT>(j0);
+			const std::size_t ii[4] = { i0, i1, i0, i1 };
+			const std::size_t jj[4] = { j0, j0, j1, j1 };
+			const RealT ww[4] = { (RealT { 1 } - tx) * (RealT { 1 } - ty), tx * (RealT { 1 } - ty), (RealT { 1 } - tx) * ty, tx * ty };
+
+			RealT wSum = 0;
+			RealT rSum = 0, uSum = 0, vSum = 0, pSum = 0;
+			for (int k = 0; k < 4; ++k)
+			{
+				const RealT xn = _xMin + (static_cast<RealT>(ii[k]) + RealT { 0.5 }) * _dx;
+				const RealT yn = _yMin + (static_cast<RealT>(jj[k]) + RealT { 0.5 }) * _dy;
+				RealT phiN = 0, nxN = 0, nyN = 0;
+				ObstacleDistanceAndNormal(xn, yn, cx, cy, phiN, nxN, nyN);
+				if (phiN <= RealT { 0 })
+					continue;
+				const RealT w = ww[k] + RealT { 1e-6 };
+				const auto wn = detail::euler2d::ToPrimitive(At(u, ii[k] + _ng, jj[k] + _ng), _gamma);
+				wSum += w;
+				rSum += w * wn.rho;
+				uSum += w * wn.u;
+				vSum += w * wn.v;
+				pSum += w * wn.p;
+			}
+			if (wSum <= RealT { 0 })
+				return false;
+			out = { rSum / wSum, uSum / wSum, vSum / wSum, pSum / wSum };
+			return true;
+		}
+
+		void ApplyObstacle(std::vector<EulerState2D<RealT>>& u, const RealT tStage)
+		{
+			if (_obstacle.shape == ObstacleShape2D::None)
+				return;
+			const RealT cx = _obstacle.CenterX(tStage);
+			const RealT cy = _obstacle.CenterY(tStage);
+			const RealT hMin = std::min(_dx, _dy);
+			const RealT hMax = std::max(_dx, _dy);
+			for (std::size_t i = 0; i < _nx; ++i)
+			{
+				const RealT x = _xMin + (static_cast<RealT>(i) + RealT { 0.5 }) * _dx;
+				for (std::size_t j = 0; j < _ny; ++j)
+				{
+					const RealT y = _yMin + (static_cast<RealT>(j) + RealT { 0.5 }) * _dy;
+					RealT phi = 0, onx = 0, ony = 0;
+					ObstacleDistanceAndNormal(x, y, cx, cy, phi, onx, ony);
+					if (phi > RealT { 0 })
+						continue;
+					const RealT d = -phi;
+					if (d > RealT { 6 } * hMax)
+					{
+						At(u, i + _ng, j + _ng) = detail::euler2d::ToConservative(Primitive2D<RealT> { RealT { 1.4 }, _obstacle.vx, _obstacle.vy, RealT { 1.0 } }, _gamma);
+						continue;
+					}
+					Primitive2D<RealT> m {};
+					const RealT sampleDist = std::max(RealT { 2 } * d, RealT { 0.75 } * hMin);
+					bool ok = SampleFluidBilinear(u, cx, cy, x + sampleDist * onx, y + sampleDist * ony, m);
+					if (!ok)
+					{
+						const RealT fallbackDist = d + RealT { 0.75 } * hMin;
+						ok = SampleFluidBilinear(u, cx, cy, x + fallbackDist * onx, y + fallbackDist * ony, m);
+					}
+					if (ok)
+					{
+						const RealT unRel = (m.u - _obstacle.vx) * onx + (m.v - _obstacle.vy) * ony;
+						const RealT refl = (unRel <= RealT { 0 }) ? RealT { 2 } : RealT { 1 };
+						const RealT uG = m.u - refl * unRel * onx;
+						const RealT vG = m.v - refl * unRel * ony;
+						At(u, i + _ng, j + _ng) = detail::euler2d::ToConservative(Primitive2D<RealT> { m.rho, uG, vG, m.p }, _gamma);
+					}
+				}
+			}
+		}
 
 		[[nodiscard]] EulerState2D<RealT>& At(std::vector<EulerState2D<RealT>>& buf, const std::size_t i, const std::size_t j) noexcept
 		{
@@ -624,16 +833,30 @@ namespace socl
 			return { RealT { 0.5323 }, RealT { 0.0 }, RealT { 1.206 }, RealT { 0.3 } };
 		}
 
-		// Lax & Liu (1998) Configuration 12 on [0, 1]^2, junction at (0.5, 0.5), t_end = 0.25
-		constexpr RealT x0 = RealT { 0.5 };
-		constexpr RealT y0 = RealT { 0.5 };
-		if (x >= x0 && y >= y0)
-			return { RealT { 0.5313 }, RealT { 0.0 }, RealT { 0.0 }, RealT { 0.4 } };
-		if (x < x0 && y >= y0)
-			return { RealT { 1.0 }, RealT { 0.7276 }, RealT { 0.0 }, RealT { 1.0 } };
-		if (x < x0 && y < y0)
-			return { RealT { 0.8 }, RealT { 0.0 }, RealT { 0.0 }, RealT { 1.0 } };
-		return { RealT { 1.0 }, RealT { 0.0 }, RealT { 0.7276 }, RealT { 1.0 } };
+		if (cfg == Riemann2DConfig::Config12ShocksAndContacts)
+		{
+			// Lax & Liu (1998) Configuration 12 on [0, 1]^2, junction at (0.5, 0.5), t_end = 0.25
+			constexpr RealT x0 = RealT { 0.5 };
+			constexpr RealT y0 = RealT { 0.5 };
+			if (x >= x0 && y >= y0)
+				return { RealT { 0.5313 }, RealT { 0.0 }, RealT { 0.0 }, RealT { 0.4 } };
+			if (x < x0 && y >= y0)
+				return { RealT { 1.0 }, RealT { 0.7276 }, RealT { 0.0 }, RealT { 1.0 } };
+			if (x < x0 && y < y0)
+				return { RealT { 0.8 }, RealT { 0.0 }, RealT { 0.0 }, RealT { 1.0 } };
+			return { RealT { 1.0 }, RealT { 0.0 }, RealT { 0.7276 }, RealT { 1.0 } };
+		}
+
+		if (cfg == Riemann2DConfig::HoledDomainShock)
+		{
+			// Planar Mach 2.0 shock at x = 0.15 propagating into quiescent gamma=1.4 gas (c0 = 1.0)
+			if (x < static_cast<RealT>(0.15))
+				return { static_cast<RealT>(11.2 / 3.0), static_cast<RealT>(1.25), static_cast<RealT>(0.0), static_cast<RealT>(4.5) };
+			return { static_cast<RealT>(1.4), static_cast<RealT>(0.0), static_cast<RealT>(0.0), static_cast<RealT>(1.0) };
+		}
+
+		// MovingCavitySubsonic / MovingCavitySupersonic: initially quiescent uniform gas (c0 = 1.0)
+		return { static_cast<RealT>(1.4), static_cast<RealT>(0.0), static_cast<RealT>(0.0), static_cast<RealT>(1.0) };
 	}
 
 	template<std::floating_point RealT>
@@ -687,6 +910,11 @@ namespace socl
 		{
 		}
 
+		void SetObstacle(const Obstacle2D<RealT>& obstacle) noexcept
+		{
+			_obstacle = obstacle;
+		}
+
 		template<typename InitFn>
 		void Initialize(InitFn&& initPrim)
 		{
@@ -709,21 +937,24 @@ namespace socl
 			LA_CUDA_CHECK(la::routines::cuda::Copy(_momX.Data(), hMx.data(), _total));
 			LA_CUDA_CHECK(la::routines::cuda::Copy(_momY.Data(), hMy.data(), _total));
 			LA_CUDA_CHECK(la::routines::cuda::Copy(_energy.Data(), hE.data(), _total));
-			socl::device::kernel::CopyInteriorToColMajorMatrix2D(_rho.Data(), _rhoVis.Data(), _nx, _ny, _ng, _stride, _rhoVis.LeadingDimension());
 			_t = 0;
 			_steps = 0;
+			ApplyObstacle(_rho, _momX, _momY, _energy, RealT { 0 });
+			socl::device::kernel::CopyInteriorToColMajorMatrix2D(_rho.Data(), _rhoVis.Data(), _nx, _ny, _ng, _stride, _rhoVis.LeadingDimension());
+			MaskObstacleVis(false);
 		}
 
 		void ExtractVelocity() noexcept
 		{
 			socl::device::kernel::CopyInteriorVelocityToColMajorMatrices2D(_rho.Data(), _momX.Data(), _momY.Data(), _uVis.Data(), _vVis.Data(), _nx, _ny, _ng, _stride, _uVis.LeadingDimension());
+			MaskObstacleVis(true);
 		}
 
 		RealT AdvanceUntil(const RealT tEnd, const RealT cfl, const Euler2DScheme scheme, const bool extractVelocity = true)
 		{
 			while (_t < tEnd)
 			{
-				if (_steps % 10 == 0 || _cachedDt <= RealT { 0 })
+				if (_obstacle.shape != ObstacleShape2D::None || _steps % 10 == 0 || _cachedDt <= RealT { 0 })
 					_cachedDt = ComputeDt(tEnd, cfl * static_cast<RealT>(0.9), scheme);
 				RealT dt = _cachedDt;
 				const bool finalStep = (_t + dt >= tEnd);
@@ -735,15 +966,17 @@ namespace socl
 			}
 			socl::device::kernel::CopyInteriorToColMajorMatrix2D(_rho.Data(), _rhoVis.Data(), _nx, _ny, _ng, _stride, _rhoVis.LeadingDimension());
 			if (extractVelocity)
-				ExtractVelocity();
+				socl::device::kernel::CopyInteriorVelocityToColMajorMatrices2D(_rho.Data(), _momX.Data(), _momY.Data(), _uVis.Data(), _vVis.Data(), _nx, _ny, _ng, _stride, _uVis.LeadingDimension());
+			MaskObstacleVis(extractVelocity);
 			return _t;
 		}
 
 		void Step(const RealT dt, const Euler2DScheme scheme)
 		{
 			const auto sc = static_cast<std::uint8_t>(scheme);
-			auto fillAndRhs = [&](la::device::Vector<RealT>& r, la::device::Vector<RealT>& mx, la::device::Vector<RealT>& my, la::device::Vector<RealT>& e)
+			auto fillAndRhs = [&](la::device::Vector<RealT>& r, la::device::Vector<RealT>& mx, la::device::Vector<RealT>& my, la::device::Vector<RealT>& e, const RealT tStage)
 			{
+				ApplyObstacle(r, mx, my, e, tStage);
 				socl::device::kernel::FillGhosts2D(r.Data(), mx.Data(), my.Data(), e.Data(), _nx, _ny, _ng, _stride, _periodic);
 				socl::device::kernel::ComputeRhs2D(r.Data(), mx.Data(), my.Data(), e.Data(),
 												   _rhsRho.Data(), _rhsMomX.Data(), _rhsMomY.Data(), _rhsEnergy.Data(),
@@ -764,27 +997,28 @@ namespace socl
 
 			if (scheme == Euler2DScheme::Rusanov || scheme == Euler2DScheme::Hll || scheme == Euler2DScheme::Hllc)
 			{
-				fillAndRhs(_rho, _momX, _momY, _energy);
+				fillAndRhs(_rho, _momX, _momY, _energy, _t);
 				combine(_rho, _momX, _momY, _energy, _rho, _momX, _momY, _energy, _rho, _momX, _momY, _energy, RealT { 0 }, RealT { 1 });
 			}
 			else if (scheme == Euler2DScheme::MusclHllc)
 			{
-				fillAndRhs(_rho, _momX, _momY, _energy);
+				fillAndRhs(_rho, _momX, _momY, _energy, _t);
 				combine(_rho, _momX, _momY, _energy, _rho, _momX, _momY, _energy, _rho1, _momX1, _momY1, _energy1, RealT { 0 }, RealT { 1 });
-				fillAndRhs(_rho1, _momX1, _momY1, _energy1);
+				fillAndRhs(_rho1, _momX1, _momY1, _energy1, _t + dt);
 				combine(_rho, _momX, _momY, _energy, _rho1, _momX1, _momY1, _energy1, _rho, _momX, _momY, _energy, RealT { 0.5 }, RealT { 0.5 });
 			}
 			else
 			{
-				fillAndRhs(_rho, _momX, _momY, _energy);
+				fillAndRhs(_rho, _momX, _momY, _energy, _t);
 				combine(_rho, _momX, _momY, _energy, _rho, _momX, _momY, _energy, _rho1, _momX1, _momY1, _energy1, RealT { 0 }, RealT { 1 });
-				fillAndRhs(_rho1, _momX1, _momY1, _energy1);
+				fillAndRhs(_rho1, _momX1, _momY1, _energy1, _t + dt);
 				combine(_rho, _momX, _momY, _energy, _rho1, _momX1, _momY1, _energy1, _rho2, _momX2, _momY2, _energy2, RealT { 0.75 }, RealT { 0.25 });
-				fillAndRhs(_rho2, _momX2, _momY2, _energy2);
+				fillAndRhs(_rho2, _momX2, _momY2, _energy2, _t + RealT { 0.5 } * dt);
 				combine(_rho, _momX, _momY, _energy, _rho2, _momX2, _momY2, _energy2, _rho, _momX, _momY, _energy, RealT { 1 } / RealT { 3 }, RealT { 2 } / RealT { 3 });
 			}
 			_t += dt;
 			++_steps;
+			ApplyObstacle(_rho, _momX, _momY, _energy, _t);
 		}
 
 		[[nodiscard]] RealT ComputeDt(const RealT tEnd, const RealT cfl, const Euler2DScheme scheme) noexcept
@@ -793,7 +1027,12 @@ namespace socl
 													   _waveSpeeds.Data(), _nx, _ny, _ng, _stride, RealT { 1 } / _dx, RealT { 1 } / _dy, _gamma);
 			RealT maxRate = static_cast<RealT>(1e-6);
 			LA_CUDA_CHECK(la::routines::cuda::Max(maxRate, _waveSpeeds.Data(), _nx * _ny));
-			RealT dt = cfl / std::max(maxRate, static_cast<RealT>(1e-6));
+			RealT effCfl = cfl;
+			if (scheme == Euler2DScheme::Weno9Hllc)
+				effCfl = std::min(effCfl, static_cast<RealT>(0.25));
+			else if (_obstacle.shape != ObstacleShape2D::None && (scheme == Euler2DScheme::Weno5Hllc || scheme == Euler2DScheme::Eno5Hllc))
+				effCfl = std::min(effCfl, static_cast<RealT>(0.30));
+			RealT dt = effCfl / std::max(maxRate, static_cast<RealT>(1e-6));
 			if (_periodic && scheme == Euler2DScheme::Weno5Hllc)
 				dt = std::min(dt, static_cast<RealT>(0.35) * std::pow(std::min(_dx, _dy), static_cast<RealT>(5.0 / 3.0)));
 			if (_t + dt >= tEnd)
@@ -826,9 +1065,32 @@ namespace socl
 		la::device::Matrix<RealT> _rhoVis;
 		la::device::Matrix<RealT> _uVis;
 		la::device::Matrix<RealT> _vVis;
+		Obstacle2D<RealT> _obstacle {};
 		RealT _t = 0;
 		RealT _cachedDt = 0;
 		std::size_t _steps = 0;
+
+		void ApplyObstacle(la::device::Vector<RealT>& r, la::device::Vector<RealT>& mx, la::device::Vector<RealT>& my, la::device::Vector<RealT>& e, const RealT tStage) noexcept
+		{
+			if (_obstacle.shape == ObstacleShape2D::None)
+				return;
+			socl::device::kernel::ApplyObstacle2D(r.Data(), mx.Data(), my.Data(), e.Data(),
+												  _nx, _ny, _ng, _stride, _xMin, _yMin, _dx, _dy, _gamma,
+												  static_cast<std::uint8_t>(_obstacle.shape),
+												  _obstacle.CenterX(tStage), _obstacle.CenterY(tStage),
+												  _obstacle.radius, _obstacle.vx, _obstacle.vy);
+		}
+
+		void MaskObstacleVis(const bool maskVelocity) noexcept
+		{
+			if (_obstacle.shape == ObstacleShape2D::None)
+				return;
+			socl::device::kernel::MaskObstacleVis2D(_rhoVis.Data(), _uVis.Data(), _vVis.Data(), maskVelocity,
+													_nx, _ny, _rhoVis.LeadingDimension(),
+													_xMin, _yMin, _dx, _dy,
+													static_cast<std::uint8_t>(_obstacle.shape),
+													_obstacle.CenterX(_t), _obstacle.CenterY(_t), _obstacle.radius);
+		}
 	};
 #endif
 }	 // namespace socl

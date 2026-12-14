@@ -24,7 +24,8 @@ TEST(Burgers1DTest, RarefactionJumpMatchesExactSolutionAcrossSchemes)
 		socl::BurgersScheme::LaxFriedrichs,
 		socl::BurgersScheme::LaxWendroff,
 		socl::BurgersScheme::Eno3,
-		socl::BurgersScheme::Weno5Z
+		socl::BurgersScheme::Weno5Z,
+		socl::BurgersScheme::Weno9Z
 	};
 
 	for (const auto scheme : schemes)

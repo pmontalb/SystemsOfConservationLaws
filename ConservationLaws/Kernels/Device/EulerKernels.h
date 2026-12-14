@@ -43,6 +43,18 @@ namespace socl::device::kernel
 												  std::size_t nx, std::size_t ny, std::size_t ng, std::size_t stride,
 												  std::size_t ldMat) noexcept;
 
+	template<typename RealT>
+	void ApplyObstacle2D(RealT* rho, RealT* momX, RealT* momY, RealT* energy,
+						 std::size_t nx, std::size_t ny, std::size_t ng, std::size_t stride,
+						 RealT xMin, RealT yMin, RealT dx, RealT dy, RealT gamma,
+						 std::uint8_t shape, RealT cx, RealT cy, RealT radius, RealT vx, RealT vy) noexcept;
+
+	template<typename RealT>
+	void MaskObstacleVis2D(RealT* rhoVis, RealT* uVis, RealT* vVis, bool maskVelocity,
+						   std::size_t nx, std::size_t ny, std::size_t ldMat,
+						   RealT xMin, RealT yMin, RealT dx, RealT dy,
+						   std::uint8_t shape, RealT cx, RealT cy, RealT radius) noexcept;
+
 	// ---- 1D Euler & Moving Piston Device Kernels ----
 	template<typename RealT>
 	void FillGhosts1D(RealT* rho, RealT* mom, RealT* energy, std::size_t nCells, std::size_t ng, bool periodic) noexcept;
@@ -116,6 +128,12 @@ namespace socl::device::kernel
 
 	extern template void CopyInteriorVelocityToColMajorMatrices2D<float>(const float*, const float*, const float*, float*, float*, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t) noexcept;
 	extern template void CopyInteriorVelocityToColMajorMatrices2D<double>(const double*, const double*, const double*, double*, double*, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t) noexcept;
+
+	extern template void ApplyObstacle2D<float>(float*, float*, float*, float*, std::size_t, std::size_t, std::size_t, std::size_t, float, float, float, float, float, std::uint8_t, float, float, float, float, float) noexcept;
+	extern template void ApplyObstacle2D<double>(double*, double*, double*, double*, std::size_t, std::size_t, std::size_t, std::size_t, double, double, double, double, double, std::uint8_t, double, double, double, double, double) noexcept;
+
+	extern template void MaskObstacleVis2D<float>(float*, float*, float*, bool, std::size_t, std::size_t, std::size_t, float, float, float, float, std::uint8_t, float, float, float) noexcept;
+	extern template void MaskObstacleVis2D<double>(double*, double*, double*, bool, std::size_t, std::size_t, std::size_t, double, double, double, double, std::uint8_t, double, double, double) noexcept;
 }	 // namespace socl::device::kernel
 
 #endif

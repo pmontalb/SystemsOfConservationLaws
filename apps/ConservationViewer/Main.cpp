@@ -58,8 +58,9 @@ namespace
 		bool playing = true;
 		double animSpeed = 1.0;
 
-		// Tab 4: 2D Riemann Problem
-		int riemann2DConfig = 0;	// 0 = Config 3 (4 Shocks), 1 = Config 12 (Shocks + Contacts)
+		// Tab 4: 2D Riemann Problem & Holed / Moving-Cavity Euler
+		int riemann2DConfig = 0;	// 0 = Config 3, 1 = Config 12, 2 = Holed Shock, 3 = Moving Cavity (Subsonic), 4 = Moving Cavity (Supersonic)
+		int riemann2DShape = 0;		// 0 = Circle, 1 = Square
 		socl::Euler2DScheme riemann2DScheme = socl::Euler2DScheme::Weno5Hllc;
 		int riemann2DN = 128;
 		bool riemann2DFloat32 = true;
@@ -321,16 +322,37 @@ namespace
 			lastComputeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 		}
 
+		[[nodiscard]] socl::Riemann2DConfig Active2DConfig() const noexcept
+		{
+			switch (riemann2DConfig)
+			{
+			case 1: return socl::Riemann2DConfig::Config12ShocksAndContacts;
+			case 2: return socl::Riemann2DConfig::HoledDomainShock;
+			case 3: return socl::Riemann2DConfig::MovingCavitySubsonic;
+			case 4: return socl::Riemann2DConfig::MovingCavitySupersonic;
+			default: return socl::Riemann2DConfig::Config3FourShocks;
+			}
+		}
+
+		[[nodiscard]] socl::ObstacleShape2D Active2DObstacleShape() const noexcept
+		{
+			if (riemann2DConfig < 2)
+				return socl::ObstacleShape2D::None;
+			return (riemann2DShape == 0) ? socl::ObstacleShape2D::Circle : socl::ObstacleShape2D::Square;
+		}
+
 		void EnsureSim2DCreated(const socl::Euler2DScheme scheme)
 		{
 			if (sim2DCache.find(scheme) != sim2DCache.end())
 				return;
 			const std::size_t n = static_cast<std::size_t>(riemann2DN);
-			const auto cfg = (riemann2DConfig == 0) ? socl::Riemann2DConfig::Config3FourShocks : socl::Riemann2DConfig::Config12ShocksAndContacts;
+			const auto cfg = Active2DConfig();
+			const auto shape = Active2DObstacleShape();
 #ifdef SOCL_USE_CUDA
 			if (riemann2DFloat32)
 			{
 				auto sim = std::make_unique<Sim2DF32>(0.0f, 1.0f, 0.0f, 1.0f, n, n, 1.4f, false);
+				sim->SetObstacle(socl::MakeObstacle2D<float>(cfg, shape));
 				sim->Initialize([cfg](const float x, const float y) noexcept
 				{
 					const auto p = socl::Riemann2DInitialCondition(static_cast<double>(x), static_cast<double>(y), cfg);
@@ -341,6 +363,7 @@ namespace
 			else
 			{
 				auto sim = std::make_unique<Sim2DF64>(0.0, 1.0, 0.0, 1.0, n, n, 1.4, false);
+				sim->SetObstacle(socl::MakeObstacle2D<double>(cfg, shape));
 				sim->Initialize([cfg](const double x, const double y) noexcept
 				{
 					return socl::Riemann2DInitialCondition(x, y, cfg);
@@ -349,6 +372,7 @@ namespace
 			}
 #else
 			auto sim = std::make_unique<Sim2DType>(0.0, 1.0, 0.0, 1.0, n, n, 1.4, false);
+			sim->SetObstacle(socl::MakeObstacle2D<double>(cfg, shape));
 			sim->Initialize([cfg](const double x, const double y) noexcept
 			{
 				return socl::Riemann2DInitialCondition(x, y, cfg);
@@ -359,7 +383,14 @@ namespace
 
 		void Reset2DRiemann()
 		{
-			sim2DTargetT = (riemann2DConfig == 0) ? 0.8 : 0.25;
+			switch (riemann2DConfig)
+			{
+			case 1: sim2DTargetT = 0.25; break;
+			case 2: sim2DTargetT = 0.40; break;
+			case 3: sim2DTargetT = 0.85; break;
+			case 4: sim2DTargetT = 0.25; break;
+			default: sim2DTargetT = 0.80; break;
+			}
 			sim2DCache.clear();
 			EnsureSim2DCreated(riemann2DScheme);
 #ifndef SOCL_USE_CUDA
@@ -755,6 +786,75 @@ namespace
 		}
 		else if (frame == 205)
 		{
+			state.riemann2DConfig = 2;	// Holed Domain (Mach 2.0 Shock)
+			state.riemann2DShape = 0;	// Circle
+			state.riemann2DScheme = socl::Euler2DScheme::Weno5Hllc;
+			state.riemann2DN = 1024;
+			state.riemann2DFloat32 = true;
+			state.riemann2DView3D = false;
+			state.riemann2DVelocity = false;
+			state.riemann2DContours = false;
+			state.riemann2DCmap = ImVis::Colormap::Turbo;
+			state.animSpeed = 0.2;
+			state.Reset2DRiemann();
+			app.StartRecording(mediaDir / "riemann_holed_shock.gif", 20);
+		}
+		else if (frame > 205 && frame <= 405)
+		{
+			const double t = 0.002 * static_cast<double>(frame - 205);	// 0.0 -> 0.40 at 0.2 speed
+			state.Advance2DRiemann(t);
+			std::this_thread::sleep_for(std::chrono::milliseconds(55));
+		}
+		else if (frame == 406)
+		{
+			app.StopRecording();
+			state.riemann2DConfig = 3;	// Moving Cavity (Subsonic M = 0.65)
+			state.riemann2DShape = 0;
+			state.riemann2DScheme = socl::Euler2DScheme::Weno5Hllc;
+			state.riemann2DN = 1024;
+			state.riemann2DFloat32 = true;
+			state.riemann2DView3D = false;
+			state.riemann2DVelocity = false;
+			state.riemann2DContours = false;
+			state.riemann2DCmap = ImVis::Colormap::Turbo;
+			state.animSpeed = 0.2;
+			state.Reset2DRiemann();
+			app.StartRecording(mediaDir / "riemann_moving_cavity_subsonic.gif", 20);
+		}
+		else if (frame > 406 && frame <= 656)
+		{
+			const double t = 0.002 * static_cast<double>(frame - 406);	// 0.0 -> 0.50 at 0.2 speed
+			state.Advance2DRiemann(t);
+			std::this_thread::sleep_for(std::chrono::milliseconds(55));
+		}
+		else if (frame == 657)
+		{
+			app.StopRecording();
+			state.riemann2DConfig = 4;	// High-Speed Moving Cavity (Supersonic M = 2.5)
+			state.riemann2DShape = 0;
+			state.riemann2DScheme = socl::Euler2DScheme::Weno5Hllc;
+			state.riemann2DN = 1024;
+			state.riemann2DFloat32 = true;
+			state.riemann2DView3D = false;
+			state.riemann2DVelocity = false;
+			state.riemann2DContours = false;
+			state.riemann2DCmap = ImVis::Colormap::Turbo;
+			state.animSpeed = 0.2;
+			state.Reset2DRiemann();
+			app.StartRecording(mediaDir / "riemann_moving_cavity_supersonic.gif", 20);
+		}
+		else if (frame > 657 && frame <= 782)
+		{
+			const double t = 0.002 * static_cast<double>(frame - 657);	// 0.0 -> 0.25 at 0.2 speed
+			state.Advance2DRiemann(t);
+			std::this_thread::sleep_for(std::chrono::milliseconds(55));
+		}
+		else if (frame == 783)
+		{
+			app.StopRecording();
+		}
+		else if (frame == 785)
+		{
 			app.RequestClose();
 		}
 	}
@@ -978,12 +1078,28 @@ int main(int argc, char** argv)
 			else if (state.activeTab == ViewerTab::Riemann2D)
 			{
 				bool reset = false;
-				const std::array<std::string_view, 2> cfgs { "Lax-Liu Config 3 (4 Shocks)", "Lax-Liu Config 12 (Shocks + Contacts)" };
+				const std::array<std::string_view, 5> cfgs {
+					"Lax-Liu Config 3 (4 Shocks)",
+					"Lax-Liu Config 12 (Shocks + Contacts)",
+					"Holed Domain (Mach 2.0 Shock)",
+					"Moving Cavity (Subsonic M = 0.65)",
+					"High-Speed Moving Cavity (Supersonic M = 2.5)"
+				};
 				auto cIdx = static_cast<std::size_t>(state.riemann2DConfig);
 				if (ImVis::Combo("Configuration", cIdx, cfgs))
 				{
 					state.riemann2DConfig = static_cast<int>(cIdx);
 					reset = true;
+				}
+				if (state.riemann2DConfig >= 2)
+				{
+					const std::array<std::string_view, 2> shapes { "Circle", "Square" };
+					auto shIdx = static_cast<std::size_t>(state.riemann2DShape);
+					if (ImVis::Combo("Cavity Shape", shIdx, shapes))
+					{
+						state.riemann2DShape = static_cast<int>(shIdx);
+						reset = true;
+					}
 				}
 				constexpr std::array<socl::Euler2DScheme, 9> schemeValues2D {
 					socl::Euler2DScheme::Rusanov,

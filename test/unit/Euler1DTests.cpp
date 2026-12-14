@@ -10,7 +10,7 @@ TEST(Euler1DTest, SodShockTubeMatchesExactRiemannAcrossSolvers)
 	const auto params = socl::SodShockTube<double>(300);
 	for (const auto scheme : { socl::Euler1DScheme::LaxFriedrichs, socl::Euler1DScheme::Rusanov, socl::Euler1DScheme::Hll,
 							   socl::Euler1DScheme::Hllc, socl::Euler1DScheme::MusclHllc, socl::Euler1DScheme::Eno3Hllc,
-							   socl::Euler1DScheme::Weno5Hllc })
+							   socl::Euler1DScheme::Weno5Hllc, socl::Euler1DScheme::Weno9Hllc })
 	{
 		const auto sol = socl::SolveShockTube1D(params, scheme);
 		std::vector<double> exactRho(sol.x.size());

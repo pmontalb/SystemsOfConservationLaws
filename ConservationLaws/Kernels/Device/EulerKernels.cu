@@ -70,10 +70,10 @@ namespace socl::device::kernel
 		template<typename RealT>
 		__device__ __forceinline__ void Primitives(const State4<RealT>& u, const RealT gamma, RealT& rho, RealT& vx, RealT& vy, RealT& p, RealT& c) noexcept
 		{
-			rho = MaxVal(u.r, RealT { 1e-12 });
+			rho = MaxVal(u.r, RealT { 1e-6 });
 			vx = u.mx / rho;
 			vy = u.my / rho;
-			p = MaxVal((gamma - RealT { 1 }) * (u.e - RealT { 0.5 } * rho * (vx * vx + vy * vy)), RealT { 1e-12 });
+			p = MaxVal((gamma - RealT { 1 }) * (u.e - RealT { 0.5 } * rho * (vx * vx + vy * vy)), RealT { 1e-6 });
 			c = sqrt(gamma * p / rho);
 		}
 
@@ -424,10 +424,15 @@ namespace socl::device::kernel
 			if (i >= nx || j >= ny)
 				return;
 			const std::size_t cell = (i + ng) * stride + (j + ng);
-			rOut[cell] = alpha * r0[cell] + beta * (r1[cell] + dt * rhsR[cell]);
-			mxOut[cell] = alpha * mx0[cell] + beta * (mx1[cell] + dt * rhsMx[cell]);
-			myOut[cell] = alpha * my0[cell] + beta * (my1[cell] + dt * rhsMy[cell]);
-			eOut[cell] = alpha * e0[cell] + beta * (e1[cell] + dt * rhsE[cell]);
+			const RealT rNew = MaxVal(alpha * r0[cell] + beta * (r1[cell] + dt * rhsR[cell]), RealT { 1e-5 });
+			const RealT mxNew = alpha * mx0[cell] + beta * (mx1[cell] + dt * rhsMx[cell]);
+			const RealT myNew = alpha * my0[cell] + beta * (my1[cell] + dt * rhsMy[cell]);
+			const RealT keMin = RealT { 0.5 } * (mxNew * mxNew + myNew * myNew) / rNew + RealT { 1e-5 };
+			const RealT eNew = MaxVal(alpha * e0[cell] + beta * (e1[cell] + dt * rhsE[cell]), keMin);
+			rOut[cell] = rNew;
+			mxOut[cell] = mxNew;
+			myOut[cell] = myNew;
+			eOut[cell] = eNew;
 		}
 
 		template<typename RealT>
@@ -472,6 +477,195 @@ namespace socl::device::kernel
 			const std::size_t outIdx = i * ldMat + j;
 			dstU[outIdx] = momX[cell] / r;
 			dstV[outIdx] = momY[cell] / r;
+		}
+
+		template<typename RealT>
+		__device__ inline void ObstacleDistanceAndNormal(const RealT x, const RealT y,
+														 const std::uint8_t shape, const RealT cx, const RealT cy, const RealT radius,
+														 RealT& phi, RealT& onx, RealT& ony) noexcept
+		{
+			const RealT dxC = x - cx;
+			const RealT dyC = y - cy;
+			if (shape == 1)
+			{
+				const RealT dist = hypot(dxC, dyC);
+				phi = dist - radius;
+				if (dist > RealT { 1e-12 })
+				{
+					onx = dxC / dist;
+					ony = dyC / dist;
+				}
+				else
+				{
+					onx = RealT { 1 };
+					ony = RealT { 0 };
+				}
+				return;
+			}
+			const RealT ax = fabs(dxC) - radius;
+			const RealT ay = fabs(dyC) - radius;
+			if (ax <= RealT { 0 } && ay <= RealT { 0 })
+			{
+				if (ax > ay)
+				{
+					phi = ax;
+					onx = (dxC >= RealT { 0 }) ? RealT { 1 } : RealT { -1 };
+					ony = RealT { 0 };
+				}
+				else
+				{
+					phi = ay;
+					onx = RealT { 0 };
+					ony = (dyC >= RealT { 0 }) ? RealT { 1 } : RealT { -1 };
+				}
+				return;
+			}
+			const RealT px = MaxVal(ax, RealT { 0 });
+			const RealT py = MaxVal(ay, RealT { 0 });
+			phi = hypot(px, py);
+			if (phi > RealT { 1e-12 })
+			{
+				onx = (px > RealT { 0 }) ? ((dxC >= RealT { 0 }) ? (px / phi) : (-px / phi)) : RealT { 0 };
+				ony = (py > RealT { 0 }) ? ((dyC >= RealT { 0 }) ? (py / phi) : (-py / phi)) : RealT { 0 };
+			}
+			else
+			{
+				onx = RealT { 1 };
+				ony = RealT { 0 };
+			}
+		}
+
+		template<typename RealT>
+		__device__ inline bool SampleFluidBilinear(const RealT* const rho, const RealT* const momX, const RealT* const momY, const RealT* const energy,
+												   const std::size_t nx, const std::size_t ny, const std::size_t ng, const std::size_t stride,
+												   const RealT xMin, const RealT yMin, const RealT dx, const RealT dy, const RealT gamma,
+												   const std::uint8_t shape, const RealT cx, const RealT cy, const RealT radius,
+												   const RealT xm, const RealT ym,
+												   RealT& rhoOut, RealT& uOut, RealT& vOut, RealT& pOut) noexcept
+		{
+			const RealT fi = MinVal(MaxVal((xm - xMin) / dx - RealT { 0.5 }, RealT { 0 }), static_cast<RealT>(nx - 1));
+			const RealT fj = MinVal(MaxVal((ym - yMin) / dy - RealT { 0.5 }, RealT { 0 }), static_cast<RealT>(ny - 1));
+			const std::size_t i0 = static_cast<std::size_t>(floor(fi));
+			const std::size_t j0 = static_cast<std::size_t>(floor(fj));
+			const std::size_t i1 = (i0 + 1 < nx) ? (i0 + 1) : i0;
+			const std::size_t j1 = (j0 + 1 < ny) ? (j0 + 1) : j0;
+			const RealT tx = fi - static_cast<RealT>(i0);
+			const RealT ty = fj - static_cast<RealT>(j0);
+
+			const std::size_t ii[4] = { i0, i1, i0, i1 };
+			const std::size_t jj[4] = { j0, j0, j1, j1 };
+			const RealT ww[4] = { (RealT { 1 } - tx) * (RealT { 1 } - ty), tx * (RealT { 1 } - ty), (RealT { 1 } - tx) * ty, tx * ty };
+
+			RealT wSum = 0;
+			RealT rSum = 0, uSum = 0, vSum = 0, pSum = 0;
+			for (int k = 0; k < 4; ++k)
+			{
+				const RealT xn = xMin + (static_cast<RealT>(ii[k]) + RealT { 0.5 }) * dx;
+				const RealT yn = yMin + (static_cast<RealT>(jj[k]) + RealT { 0.5 }) * dy;
+				RealT phiN, nxN, nyN;
+				ObstacleDistanceAndNormal(xn, yn, shape, cx, cy, radius, phiN, nxN, nyN);
+				if (phiN <= RealT { 0 })
+					continue;
+				const RealT w = ww[k] + RealT { 1e-6 };
+				const std::size_t cell = (ii[k] + ng) * stride + (jj[k] + ng);
+				RealT rn, un, vn, pn, cn;
+				Primitives(LoadState(rho, momX, momY, energy, cell), gamma, rn, un, vn, pn, cn);
+				wSum += w;
+				rSum += w * rn;
+				uSum += w * un;
+				vSum += w * vn;
+				pSum += w * pn;
+			}
+			if (wSum <= RealT { 0 })
+				return false;
+			rhoOut = rSum / wSum;
+			uOut = uSum / wSum;
+			vOut = vSum / wSum;
+			pOut = pSum / wSum;
+			return true;
+		}
+
+		template<typename RealT>
+		__global__ void ApplyObstacle2DKernel(RealT* const rho, RealT* const momX, RealT* const momY, RealT* const energy,
+											  const std::size_t nx, const std::size_t ny, const std::size_t ng, const std::size_t stride,
+											  const RealT xMin, const RealT yMin, const RealT dx, const RealT dy, const RealT gamma,
+											  const std::uint8_t shape, const RealT cx, const RealT cy, const RealT radius, const RealT vx, const RealT vy)
+		{
+			const std::size_t j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+			const std::size_t i = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+			if (i >= nx || j >= ny)
+				return;
+
+			const RealT x = xMin + (static_cast<RealT>(i) + RealT { 0.5 }) * dx;
+			const RealT y = yMin + (static_cast<RealT>(j) + RealT { 0.5 }) * dy;
+			RealT phi, onx, ony;
+			ObstacleDistanceAndNormal(x, y, shape, cx, cy, radius, phi, onx, ony);
+			if (phi > RealT { 0 })
+				return;
+
+			const std::size_t cell = (i + ng) * stride + (j + ng);
+			const RealT d = -phi;
+			const RealT hMin = MinVal(dx, dy);
+			const RealT hMax = MaxVal(dx, dy);
+			if (d > RealT { 6 } * hMax)
+			{
+				const RealT rCore = RealT { 1.4 };
+				const RealT pCore = RealT { 1.0 };
+				rho[cell] = rCore;
+				momX[cell] = rCore * vx;
+				momY[cell] = rCore * vy;
+				energy[cell] = pCore / (gamma - RealT { 1 }) + RealT { 0.5 } * rCore * (vx * vx + vy * vy);
+				return;
+			}
+
+			RealT rhoM = RealT { 1.4 }, uM = vx, vM = vy, pM = RealT { 1.0 };
+			const RealT sampleDist = MaxVal(RealT { 2 } * d, RealT { 0.75 } * hMin);
+			bool ok = SampleFluidBilinear(rho, momX, momY, energy, nx, ny, ng, stride, xMin, yMin, dx, dy, gamma,
+										  shape, cx, cy, radius, x + sampleDist * onx, y + sampleDist * ony, rhoM, uM, vM, pM);
+			if (!ok)
+			{
+				const RealT fallbackDist = d + RealT { 0.75 } * hMin;
+				ok = SampleFluidBilinear(rho, momX, momY, energy, nx, ny, ng, stride, xMin, yMin, dx, dy, gamma,
+										 shape, cx, cy, radius, x + fallbackDist * onx, y + fallbackDist * ony, rhoM, uM, vM, pM);
+			}
+			if (ok)
+			{
+				const RealT unRel = (uM - vx) * onx + (vM - vy) * ony;
+				const RealT refl = (unRel <= RealT { 0 }) ? RealT { 2 } : RealT { 1 };
+				const RealT uG = uM - refl * unRel * onx;
+				const RealT vG = vM - refl * unRel * ony;
+				rho[cell] = rhoM;
+				momX[cell] = rhoM * uG;
+				momY[cell] = rhoM * vG;
+				energy[cell] = pM / (gamma - RealT { 1 }) + RealT { 0.5 } * rhoM * (uG * uG + vG * vG);
+			}
+		}
+
+		template<typename RealT>
+		__global__ void MaskObstacleVis2DKernel(RealT* const rhoVis, RealT* const uVis, RealT* const vVis, const bool maskVelocity,
+												const std::size_t nx, const std::size_t ny, const std::size_t ldMat,
+												const RealT xMin, const RealT yMin, const RealT dx, const RealT dy,
+												const std::uint8_t shape, const RealT cx, const RealT cy, const RealT radius)
+		{
+			const std::size_t j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+			const std::size_t i = static_cast<std::size_t>(blockIdx.y) * blockDim.y + threadIdx.y;
+			if (i >= nx || j >= ny)
+				return;
+
+			const RealT x = xMin + (static_cast<RealT>(i) + RealT { 0.5 }) * dx;
+			const RealT y = yMin + (static_cast<RealT>(j) + RealT { 0.5 }) * dy;
+			RealT phi, onx, ony;
+			ObstacleDistanceAndNormal(x, y, shape, cx, cy, radius, phi, onx, ony);
+			if (phi <= RealT { 0 })
+			{
+				const std::size_t outIdx = i * ldMat + j;
+				rhoVis[outIdx] = RealT { 0 };
+				if (maskVelocity)
+				{
+					uVis[outIdx] = RealT { 0 };
+					vVis[outIdx] = RealT { 0 };
+				}
+			}
 		}
 	}	 // namespace
 
@@ -587,6 +781,44 @@ namespace socl::device::kernel
 		}
 	}
 
+	template<typename RealT>
+	void ApplyObstacle2D(RealT* const rho, RealT* const momX, RealT* const momY, RealT* const energy,
+						 const std::size_t nx, const std::size_t ny, const std::size_t ng, const std::size_t stride,
+						 const RealT xMin, const RealT yMin, const RealT dx, const RealT dy, const RealT gamma,
+						 const std::uint8_t shape, const RealT cx, const RealT cy, const RealT radius, const RealT vx, const RealT vy) noexcept
+	{
+		if (shape == 0)
+			return;
+		constexpr dim3 block(32, 8);
+		const dim3 grid(static_cast<unsigned int>((ny + block.x - 1) / block.x),
+						static_cast<unsigned int>((nx + block.y - 1) / block.y));
+		ApplyObstacle2DKernel<RealT><<<grid, block>>>(rho, momX, momY, energy, nx, ny, ng, stride, xMin, yMin, dx, dy, gamma, shape, cx, cy, radius, vx, vy);
+		if (!la::device::cuda::Synchronize())
+		{
+			std::fprintf(stderr, "Euler2D obstacle CUDA kernel synchronization failed\n");
+			std::exit(EXIT_FAILURE);
+		}
+	}
+
+	template<typename RealT>
+	void MaskObstacleVis2D(RealT* const rhoVis, RealT* const uVis, RealT* const vVis, const bool maskVelocity,
+						   const std::size_t nx, const std::size_t ny, const std::size_t ldMat,
+						   const RealT xMin, const RealT yMin, const RealT dx, const RealT dy,
+						   const std::uint8_t shape, const RealT cx, const RealT cy, const RealT radius) noexcept
+	{
+		if (shape == 0)
+			return;
+		constexpr dim3 block(32, 8);
+		const dim3 grid(static_cast<unsigned int>((ny + block.x - 1) / block.x),
+						static_cast<unsigned int>((nx + block.y - 1) / block.y));
+		MaskObstacleVis2DKernel<RealT><<<grid, block>>>(rhoVis, uVis, vVis, maskVelocity, nx, ny, ldMat, xMin, yMin, dx, dy, shape, cx, cy, radius);
+		if (!la::device::cuda::Synchronize())
+		{
+			std::fprintf(stderr, "Euler2D mask CUDA kernel synchronization failed\n");
+			std::exit(EXIT_FAILURE);
+		}
+	}
+
 	template void FillGhosts2D<float>(float*, float*, float*, float*, std::size_t, std::size_t, std::size_t, std::size_t, bool) noexcept;
 	template void FillGhosts2D<double>(double*, double*, double*, double*, std::size_t, std::size_t, std::size_t, std::size_t, bool) noexcept;
 
@@ -604,6 +836,12 @@ namespace socl::device::kernel
 
 	template void CopyInteriorVelocityToColMajorMatrices2D<float>(const float*, const float*, const float*, float*, float*, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t) noexcept;
 	template void CopyInteriorVelocityToColMajorMatrices2D<double>(const double*, const double*, const double*, double*, double*, std::size_t, std::size_t, std::size_t, std::size_t, std::size_t) noexcept;
+
+	template void ApplyObstacle2D<float>(float*, float*, float*, float*, std::size_t, std::size_t, std::size_t, std::size_t, float, float, float, float, float, std::uint8_t, float, float, float, float, float) noexcept;
+	template void ApplyObstacle2D<double>(double*, double*, double*, double*, std::size_t, std::size_t, std::size_t, std::size_t, double, double, double, double, double, std::uint8_t, double, double, double, double, double) noexcept;
+
+	template void MaskObstacleVis2D<float>(float*, float*, float*, bool, std::size_t, std::size_t, std::size_t, float, float, float, float, std::uint8_t, float, float, float) noexcept;
+	template void MaskObstacleVis2D<double>(double*, double*, double*, bool, std::size_t, std::size_t, std::size_t, double, double, double, double, std::uint8_t, double, double, double) noexcept;
 
 	// ========================================================================
 	// 1D Burgers Space-Time & 1D Euler / Moving Piston Device Kernels
