@@ -47,7 +47,8 @@ A GPU-accelerated C++20 solver suite and interactive [`ImVis`](submodules/imvis)
 | **1D Burgers (Smooth)** | `Upwind1` / `LaxFriedrichs` | $1$ | $\approx 1.0$ |
 | **1D Burgers (Smooth)** | `LaxWendroff` | $2$ | $\approx 2.0$ |
 | **1D Burgers (Smooth)** | `ENO3 + SSP-RK3` | $3$ | $\approx 3.0$ |
-| **1D Burgers (Smooth)** | `WENO5-Z + SSP-RK3` | $5$ | $> 4.5$ |
+| **1D Burgers (Smooth)** | `WENO5-Z + SSP-RK3` | $5$ | $\approx 5.16$ |
+| **1D Burgers (Smooth)** | `WENO9-JS / WENO9-Z + SSP-RK3` | $9$ | $\approx 8.56 / 8.43$ |
 | **1D Burgers (Rarefaction Jump)** | `WENO5-Z + SSP-RK3` | $1$ | $\approx 1.0$ |
 | **1D Euler (Smooth Entropy Wave)** | `HLLC` / `MUSCL` / `ENO3` / `WENO5-Z` | $1 / 2 / 3 / 5$ | $\approx 1.0 / 2.0 / 3.0 / > 4.5$ |
 | **1D Sod Shock Tube & Moving Piston** | `WENO5-HLLC` / `ALE-HLLC` | $O(h^1)$ ($L_1$) | $> 0.7$ |

@@ -863,9 +863,16 @@ namespace
 int main(int argc, char** argv)
 {
 	std::filesystem::path captureDir {};
+	bool captureConvergenceOnly = false;
 	if (argc > 2 && std::string_view(argv[1]) == "--capture-media")
 	{
 		captureDir = argv[2];
+		std::filesystem::create_directories(captureDir);
+	}
+	else if (argc > 2 && std::string_view(argv[1]) == "--capture-convergence")
+	{
+		captureDir = argv[2];
+		captureConvergenceOnly = true;
 		std::filesystem::create_directories(captureDir);
 	}
 
@@ -891,7 +898,23 @@ int main(int argc, char** argv)
 	{
 		const auto frameStart = std::chrono::steady_clock::now();
 		if (!captureDir.empty())
-			StepMediaCapture(app, state, captureDir, ctx.frameIndex);
+		{
+			if (captureConvergenceOnly)
+			{
+				if (ctx.frameIndex == 0)
+				{
+					state.activeTab = ViewerTab::Convergence;
+					state.convProblem = 0;
+					state.RecomputeConvergence();
+				}
+				else if (ctx.frameIndex == 3)
+					app.RequestScreenshot(captureDir / "convergence_orders.png");
+				else if (ctx.frameIndex == 5)
+					app.RequestClose();
+			}
+			else
+				StepMediaCapture(app, state, captureDir, ctx.frameIndex);
+		}
 		else
 		{
 			state.EnsureActiveTabReady();
@@ -1336,6 +1359,7 @@ int main(int argc, char** argv)
 							  [&](ImVis::Axes2D& ax)
 							  {
 								  ax.XLabel("log2(h)").YLabel("log2(L1 Error)");
+								  ax.Legend(ImVis::LegendLocation::East, true);
 								  for (const auto& c : state.convCurves)
 								  {
 									  const std::string lbl = std::format("{} [p={:.2f}]", c.name, c.slope);

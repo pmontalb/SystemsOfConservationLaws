@@ -191,10 +191,12 @@ namespace socl
 		constexpr RealT ampU = RealT { 0.4 };
 		constexpr RealT maxSpeed = meanU + ampU;
 
-		// For 5th-order WENO5Z with 3rd-order SSP-RK3, use dt ~ cfl * dx^(5/3) when high order is active
-		const RealT dtTarget = (scheme == BurgersScheme::Weno5Z || scheme == BurgersScheme::Weno9Z)
-			? std::min(cfl * dx / maxSpeed, RealT { 0.35 } * std::pow(dx, RealT { 5.0 / 3.0 }))
-			: (cfl * dx / maxSpeed);
+		// For 5th/9th-order schemes with 3rd-order SSP-RK3, reduce dt so spatial error dominates temporal error
+		RealT dtTarget = cfl * dx / maxSpeed;
+		if (scheme == BurgersScheme::Eno5 || scheme == BurgersScheme::Weno5Js || scheme == BurgersScheme::Weno5Z)
+			dtTarget = std::min(dtTarget, RealT { 0.35 } * std::pow(dx, RealT { 5.0 / 3.0 }));
+		else if (scheme == BurgersScheme::Weno9Js || scheme == BurgersScheme::Weno9Z)
+			dtTarget = std::min(dtTarget, RealT { 0.35 } * std::pow(dx, RealT { 2.0 }));
 		const std::size_t nSteps = std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(tEnd / dtTarget)));
 		const auto timeGrid = pde::TimeGrid<RealT>::Uniform(RealT { 0 }, tEnd, nSteps);
 
